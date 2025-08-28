@@ -1,0 +1,148 @@
+version: '3.8'
+
+services:
+  # PostgreSQL database
+  postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: financial_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - financial-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Kafka
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.0.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks:
+      - financial-network
+
+  kafka:
+    image: confluentinc/cp-kafka:7.0.0
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - financial-network
+
+  # Prometheus for metrics
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus:/etc/prometheus
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    networks:
+      - financial-network
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    depends_on:
+      - prometheus
+    networks:
+      - financial-network
+
+  # Application nodes in different AZs
+  app-az1:
+    build: .
+    hostname: app-az1
+    environment:
+      - DATACENTER=az1
+      - SEED_NODES=["akka://FinancialTransactionSystem@app-az1:2552"]
+      - AKKA_MANAGEMENT_HTTP_HOST=0.0.0.0
+      - AKKA_MANAGEMENT_HTTP_PORT=8558
+      - AKKA_REMOTE_ARTERY_CANONICAL_HOST=app-az1
+      - AKKA_REMOTE_ARTERY_CANONICAL_PORT=2552
+    ports:
+      - "8081:8080"
+      - "8558:8558"
+      - "2552:2552"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+      - financial-network
+
+  app-az2:
+    build: .
+    hostname: app-az2
+    environment:
+      - DATACENTER=az2
+      - SEED_NODES=["akka://FinancialTransactionSystem@app-az1:2552", "akka://FinancialTransactionSystem@app-az2:2552"]
+      - AKKA_MANAGEMENT_HTTP_HOST=0.0.0.0
+      - AKKA_MANAGEMENT_HTTP_PORT=8558
+      - AKKA_REMOTE_ARTERY_CANONICAL_HOST=app-az2
+      - AKKA_REMOTE_ARTERY_CANONICAL_PORT=2552
+    ports:
+      - "8082:8080"
+      - "8559:8558"
+      - "2553:2552"
+    depends_on:
+      app-az1:
+        condition: service_started
+    networks:
+      - financial-network
+
+  app-az3:
+    build: .
+    hostname: app-az3
+    environment:
+      - DATACENTER=az3
+      - SEED_NODES=["akka://FinancialTransactionSystem@app-az1:2552", "akka://FinancialTransactionSystem@app-az2:2552"]
+      - AKKA_MANAGEMENT_HTTP_HOST=0.0.0.0
+      - AKKA_MANAGEMENT_HTTP_PORT=8558
+      - AKKA_REMOTE_ARTERY_CANONICAL_HOST=app-az3
+      - AKKA_REMOTE_ARTERY_CANONICAL_PORT=2552
+    ports:
+      - "8083:8080"
+      - "8560:8558"
+      - "2554:2552"
+    depends_on:
+      app-az2:
+        condition: service_started
+    networks:
+      - financial-network
+
+networks:
+  financial-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  grafana_data:
